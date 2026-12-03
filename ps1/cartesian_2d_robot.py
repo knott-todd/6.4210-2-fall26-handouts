@@ -49,7 +49,7 @@ TABLE_TOP_Z = 0.05
 FINGER_CLEARANCE = 0.001
 FINGER_Z = TABLE_TOP_Z + FINGER_HEIGHT / 2 + FINGER_CLEARANCE
 
-JOINT_DAMPING = 10.0
+JOINT_DAMPING = 20.0
 
 # Solid-cylinder inertia about its center of mass.
 _IXX = FINGER_MASS * (3 * FINGER_RADIUS**2 + FINGER_HEIGHT**2) / 12
@@ -228,8 +228,48 @@ def create_2d_robot_diagram_with_controller(
     given gain and target q_desired, wired from the plant's state output back
     into its actuation input.
     """
-    raise NotImplementedError("your code here")
+    builder = DiagramBuilder()
+    plant, scene_graph = AddMultibodyPlantSceneGraph(builder, time_step=TIME_STEP)
+    parser = Parser(plant)
+    parser.AddModelsFromString(table_sdf, "sdf")
+    parser.AddModelsFromString(finger_sdf, "sdf")
+    plant.Finalize()
 
+    p_controller = PController(dim=2, set_point=q_desired, gain=controller_gain)
+    observer = Observer(d_in=4, indices=[0,1])
+    builder.AddSystem(p_controller)
+    builder.AddSystem(observer)
+
+    builder.Connect(plant.get_state_output_port(), observer.get_input_port())
+    builder.Connect(observer.get_output_port(), p_controller.get_input_port())
+    builder.Connect(p_controller.get_output_port(), plant.get_actuation_input_port())
+
+    if meshcat is not None:
+        MeshcatVisualizer.AddToBuilder(builder, scene_graph, meshcat)
+
+    logger = LogVectorOutput(plant.get_state_output_port(), builder)
+    logger.set_name("log_plant")
+
+    diagram = builder.Build()
+    diagram.set_name("plant and scene_graph")
+    return diagram, plant
+    
+def test_p_controller(gain: int, q_desired: np.ndarray) -> None:
+    """
+    Uses P Controller
+    """
+    meshcat = get_meshcat()
+    diagram, plant = create_2d_robot_diagram_with_controller(controller_gain=gain, q_desired=q_desired, meshcat=meshcat)
+    if not HEADLESS:
+        plt.figure(figsize=(12, 6))
+        plot_system_graphviz(diagram)
+        plt.show()
+    simulator = simulate(diagram, finger_s0(FINGER_START), 5.0)
+    q_final = get_positions(plant, simulator)
+    print(f"   Initial finger position: {FINGER_START}")
+    print(f"   Final finger position:   {q_final}")
+    plot_log(diagram, simulator, "log_plant")
+    show_meshcat()
 
 def create_2d_robot_diagram_with_waypoints(
     controller_gain: float,
@@ -243,8 +283,55 @@ def create_2d_robot_diagram_with_waypoints(
     output is the target for a PController2 with the given gain, whose output
     drives the plant's actuation input.
     """
-    raise NotImplementedError("your code here")
+    builder = DiagramBuilder()
+    plant, scene_graph = AddMultibodyPlantSceneGraph(builder, time_step=TIME_STEP)
+    parser = Parser(plant)
+    parser.AddModelsFromString(table_sdf, "sdf")
+    parser.AddModelsFromString(finger_sdf, "sdf")
+    plant.Finalize()
 
+    p_controller = PController2(dim=2, gain=controller_gain)
+    builder.AddSystem(p_controller)
+    observer = Observer(d_in=4, indices=[0,1])
+    builder.AddSystem(observer)
+
+    simple_traj_follower = SimpleTrajectoryFollower(waypoints=waypoints, epsilon=epsilon)
+    builder.AddSystem(simple_traj_follower)
+    builder.Connect(observer.get_output_port(), simple_traj_follower.get_input_port())
+    builder.Connect(simple_traj_follower.get_output_port(), p_controller.get_input_port(0)) # target into p controller first input
+
+    builder.Connect(plant.get_state_output_port(), observer.get_input_port())
+    builder.Connect(observer.get_output_port(), p_controller.get_input_port(1)) # actual into second input
+    builder.Connect(p_controller.get_output_port(), plant.get_actuation_input_port())
+
+    if meshcat is not None:
+        MeshcatVisualizer.AddToBuilder(builder, scene_graph, meshcat)
+
+    logger = LogVectorOutput(plant.get_state_output_port(), builder)
+    logger.set_name("log_plant")
+
+    diagram = builder.Build()
+    diagram.set_name("plant and scene_graph")
+    return diagram, plant
+
+def test_p_controller2(gain: int,
+    waypoints: list[np.ndarray],
+    epsilon: float = 0.02) -> None:
+    """
+    Uses P Controller2
+    """
+    meshcat = get_meshcat()
+    diagram, plant = create_2d_robot_diagram_with_waypoints(controller_gain=gain, waypoints=waypoints, epsilon=epsilon, meshcat=meshcat)
+    if not HEADLESS:
+        plt.figure(figsize=(12, 6))
+        plot_system_graphviz(diagram)
+        plt.show()
+    simulator = simulate(diagram, finger_s0(FINGER_START), 5.0)
+    q_final = get_positions(plant, simulator)
+    print(f"   Initial finger position: {FINGER_START}")
+    print(f"   Final finger position:   {q_final}")
+    plot_path(diagram, simulator, "log_plant")
+    show_meshcat()
 
 ######################################################################
 ##  Test rigs
@@ -252,4 +339,4 @@ def create_2d_robot_diagram_with_waypoints(
 
 
 if __name__ == "__main__":
-    test_const_input([4.0, 1.0])
+    test_p_controller2(gain=100, waypoints=SQUARE, epsilon=0.01)

@@ -338,7 +338,16 @@ def feedback_composition(a: System, b: System) -> Diagram:
     Feedback composition of two systems.
     Takes in two systems, and returns a Diagram.
     """
-    raise NotImplementedError("your code here")
+    builder = DiagramBuilder()
+    asys = builder.AddSystem(a)
+    bsys = builder.AddSystem(b)
+    builder.Connect(asys.get_output_port(), bsys.get_input_port())
+    builder.Connect(bsys.get_output_port(), asys.get_input_port())
+    for s in (asys, bsys):
+        logger = LogVectorOutput(s.get_output_port(), builder)
+        logger.set_name(f"log_{s.get_name()}")
+    diagram = builder.Build()
+    return diagram
 
 
 def Body1D(mass: float = 1, dt: float = 1) -> DTVectorSystem:
@@ -347,7 +356,31 @@ def Body1D(mass: float = 1, dt: float = 1) -> DTVectorSystem:
     position is output.
     Takes in mass and dt, and returns a DTVectorSystem.
     """
-    raise NotImplementedError("your code here")
+
+    def next_state(s: np.ndarray, inp: np.ndarray) -> np.ndarray:
+        pos0 = s[0]
+        vel0 = s[1]
+        F = inp[0]
+
+        pos1 = pos0 + vel0 * dt
+        acc0 = F / mass
+        vel1 = vel0 + acc0 * dt
+        return np.array([pos1, vel1])
+
+    def output(s: np.ndarray, inp: np.ndarray) -> np.ndarray:
+        pos0 = s[0]
+        return np.array([pos0])
+    
+    return DTVectorSystem(
+        input_d=1,
+        state_d=2,
+        output_d=1,
+        next_state_fun=next_state,
+        output_fun= output,
+        name="Body1D",
+        verbose=True,
+        dt=dt
+    )
 
 
 def PController(dim: int, set_point: ArrayLike, gain: float = 1) -> DTVectorSystem:
@@ -357,7 +390,15 @@ def PController(dim: int, set_point: ArrayLike, gain: float = 1) -> DTVectorSyst
     Takes in the dimension, the set point, and the gain, and returns a
     stateless DTVectorSystem.
     """
-    raise NotImplementedError("your code here")
+    return DTVectorSystem(
+        state_d=0,
+        input_d=dim,
+        output_d=dim,
+        next_state_fun=lambda s, inp: s,
+        output_fun=lambda s, inp: gain * (np.asarray(set_point) - inp),
+        output_depends_on_input=True,
+        name="PController",
+    )
 
 
 def Observer(d_in: int, indices: Sequence[int]) -> DTVectorSystem:
@@ -367,7 +408,14 @@ def Observer(d_in: int, indices: Sequence[int]) -> DTVectorSystem:
     Takes in the input dimension and the indices to keep, and returns a
     stateless DTVectorSystem.
     """
-    raise NotImplementedError("your code here")
+    return DTVectorSystem(
+        state_d=0,
+        input_d=d_in,
+        output_d=len(indices),
+        next_state_fun=lambda s, inp: s,
+        output_depends_on_input=True,
+        output_fun=lambda s, inp: inp[indices],
+    )
 
 
 def SimpleTrajectoryFollower(
@@ -379,7 +427,33 @@ def SimpleTrajectoryFollower(
     keeps track of which waypoint that is; once the input is within epsilon of
     it, move on to the next.
     """
-    raise NotImplementedError("your code here")
+    
+    dim = len(waypoints[0])
+
+    def next_state(s: np.ndarray, inp: np.ndarray) -> np.ndarray:
+        pos = inp
+        target_idx = int(s[0])
+        target_x = waypoints[target_idx]
+
+        if np.linalg.norm(target_x - pos) < epsilon:
+            return np.asarray([min(target_idx+1, len(waypoints)-1)])
+        else:
+            return np.asarray([target_idx])
+
+    def output(s: np.ndarray, inp: np.ndarray) -> np.ndarray:
+        target_idx = int(s[0])
+        target_x = waypoints[target_idx]
+        return target_x
+
+    return DTVectorSystem(
+        input_d=dim,
+        state_d=1,
+        output_d=dim,
+        next_state_fun=next_state,
+        output_fun=output,
+        name="SimpleTrajectoryFollower",
+        dt=dt,
+    )
 
 
 def PController2(dim: int, gain: float = 1) -> DTVectorSystem:
@@ -387,7 +461,16 @@ def PController2(dim: int, gain: float = 1) -> DTVectorSystem:
     Like PController, but with two input ports, "target" and "actual"; the
     output is gain * (target - actual).
     """
-    raise NotImplementedError("your code here")
+    return DTVectorSystem(
+            state_d=0,
+            input_d=[dim, dim],
+            input_port_name=["target", "actual"],
+            output_d=dim,
+            next_state_fun=lambda s, inp: s,
+            output_fun=lambda s, inp: gain * (np.asarray(inp[0]) - np.asarray(inp[1])),
+            output_depends_on_input=True,
+            name="PController2",
+        )
 
 
 ######################################################################
@@ -418,6 +501,63 @@ def main0(init_val: float = 0) -> None:
     plot_log(diagram, simulator, "log_Counter")
 
 
+def main1() -> None:
+    builder = DiagramBuilder()
+    body1d = Body1D(2, 0.1)
+    builder.AddSystem(body1d)
+    
+    assert body1d.next_state_fun is not None
+    next_s = body1d.next_state_fun([0, 0.5],[0.3])
+    print(next_s)
+
+def main2() -> None:
+    builder = DiagramBuilder()
+    body1d = Body1D(2, 0.1)
+    builder.AddSystem(body1d)
+
+    const_F = builder.AddSystem(Constant([0.1]))
+    diagram = series_composition(const_F, body1d)
+
+    if not HEADLESS:
+        plt.figure(figsize=(12, 6))
+        plot_system_graphviz(diagram)
+        plt.show()
+
+    s0 = [[0, 0]]
+    simulator = simulate(diagram, s0, T=0.5)
+    plot_log(diagram, simulator, "log_Body1D")
+
+    s1 = get_state(body1d, simulator)
+    print(s1)
+
+def main3() -> None:
+    builder = DiagramBuilder()
+
+    p_controller = PController(1, [1.0], 10)
+    builder.AddSystem(p_controller)
+
+    force = p_controller.output_fun([], 0.2)
+
+    print(force)
+
+def main4() -> None:
+    builder = DiagramBuilder()
+
+    body1d = builder.AddSystem(Body1D(2, 0.1))
+    p_controller = builder.AddSystem(PController(dim=1, set_point=[1.0], gain=10))
+    s0 = [[0.2, 5.0]]
+
+    diagram = feedback_composition(body1d, p_controller)
+
+    if not HEADLESS:
+        plt.figure(figsize=(12, 6))
+        plot_system_graphviz(diagram)
+        plt.show()
+
+    simulator = simulate(diagram, s0, T=10)
+    plot_log(diagram, simulator, "log_Body1D")
+
+
 if __name__ == "__main__":
     # main0_without_logging(4)
-    main0(4)
+    main1()

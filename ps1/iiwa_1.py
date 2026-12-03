@@ -142,8 +142,52 @@ def create_IIWA14_diagram_with_pcontroller(
     target q_desired, wired from the plant's state output back into its
     actuation input.
     """
-    raise NotImplementedError("your code here")
+    builder = DiagramBuilder()
+    plant, scene_graph = AddMultibodyPlantSceneGraph(builder, time_step=1e-4)
+    parser = Parser(plant, scene_graph)
+    try:
+        parser.AddModelsFromUrl(IIWA14_URL)
+    except RuntimeError as e:
+        # The first load downloads the models; this explains the one common
+        # way that fails (a space or such in the venv's path) before re-raising.
+        explain_model_download_error(e)
+        raise
+    plant.WeldFrames(plant.world_frame(), plant.GetFrameByName("iiwa_link_0"))
+    plant.Finalize()
 
+    
+    observer = builder.AddSystem(Observer(14, range(7)))
+    p_controller = builder.AddSystem(PController(7, q_desired, controller_gain))
+    builder.Connect(plant.get_state_output_port(), observer.get_input_port())
+    builder.Connect(observer.get_output_port(), p_controller.get_input_port())
+    builder.Connect(p_controller.get_output_port(), plant.get_actuation_input_port())
+
+    if meshcat is not None:
+        MeshcatVisualizer.AddToBuilder(builder, scene_graph, meshcat)
+
+    logger = LogVectorOutput(plant.get_state_output_port(), builder)
+    logger.set_name("log_plant")
+
+    diagram = builder.Build()
+    diagram.set_name("plant and scene_graph")
+    return diagram, plant
+
+def test_p_controller(q_initial: np.ndarray, controller_gain: float, q_desired: np.ndarray) -> None:
+    """
+    Simulate the arm from q_initial under a constant joint-torque vector.
+    """
+    meshcat = get_meshcat()
+    diagram, plant = create_IIWA14_diagram_with_pcontroller(controller_gain, q_desired, meshcat=meshcat)
+    if not HEADLESS:
+        plt.figure(figsize=(12, 6))
+        plot_system_graphviz(diagram)
+        plt.show()
+    simulator = simulate(diagram, iiwa_s0(q_initial), 5.0)
+    plot_log(diagram, simulator, "log_plant")
+    q_final = get_positions(plant, simulator)
+    print(f"   Initial joint positions: {q_initial}")
+    print(f"   Final joint positions:   {q_final}")
+    show_meshcat()
 
 def create_IIWA14_diagram_with_pd_controller(
     controller_gain: float,
@@ -157,7 +201,57 @@ def create_IIWA14_diagram_with_pd_controller(
     defined in dtsystems.py: controller_gain, damping_gain, and dt go through
     to it.
     """
-    raise NotImplementedError("your code here")
+    builder = DiagramBuilder()
+    plant, scene_graph = AddMultibodyPlantSceneGraph(builder, time_step=1e-4)
+    parser = Parser(plant, scene_graph)
+    try:
+        parser.AddModelsFromUrl(IIWA14_URL)
+    except RuntimeError as e:
+        # The first load downloads the models; this explains the one common
+        # way that fails (a space or such in the venv's path) before re-raising.
+        explain_model_download_error(e)
+        raise
+    plant.WeldFrames(plant.world_frame(), plant.GetFrameByName("iiwa_link_0"))
+    plant.Finalize()
+
+    
+    observer = builder.AddSystem(Observer(14, range(7)))
+    p_controller = builder.AddSystem(PDController(7, q_desired, controller_gain, dt=dt, d_gain=damping_gain))
+    builder.Connect(plant.get_state_output_port(), observer.get_input_port())
+    builder.Connect(observer.get_output_port(), p_controller.get_input_port())
+    builder.Connect(p_controller.get_output_port(), plant.get_actuation_input_port())
+
+    if meshcat is not None:
+        MeshcatVisualizer.AddToBuilder(builder, scene_graph, meshcat)
+
+    logger = LogVectorOutput(plant.get_state_output_port(), builder)
+    logger.set_name("log_plant")
+
+    diagram = builder.Build()
+    diagram.set_name("plant and scene_graph")
+    return diagram, plant
+
+def test_pd_controller(
+    q_initial: np.ndarray, 
+    controller_gain: float,
+    damping_gain: float,
+    q_desired: np.ndarray,
+    dt: float = 0.01) -> None:
+    """
+    Simulate the arm from q_initial under a constant joint-torque vector.
+    """
+    meshcat = get_meshcat()
+    diagram, plant = create_IIWA14_diagram_with_pd_controller(controller_gain, damping_gain, q_desired, dt, meshcat=meshcat)
+    if not HEADLESS:
+        plt.figure(figsize=(12, 6))
+        plot_system_graphviz(diagram)
+        plt.show()
+    simulator = simulate(diagram, iiwa_s0(q_initial), 5.0)
+    plot_log(diagram, simulator, "log_plant")
+    q_final = get_positions(plant, simulator)
+    print(f"   Initial joint positions: {q_initial}")
+    print(f"   Final joint positions:   {q_final}")
+    show_meshcat()
 
 
 def create_IIWA14_diagram_with_waypoints(
@@ -177,8 +271,65 @@ def create_IIWA14_diagram_with_waypoints(
     waypoint, so this controller must be stiff enough that its gravity sag
     stays well under epsilon.
     """
-    raise NotImplementedError("your code here")
+    builder = DiagramBuilder()
+    plant, scene_graph = AddMultibodyPlantSceneGraph(builder, time_step=1e-4)
+    parser = Parser(plant, scene_graph)
+    try:
+        parser.AddModelsFromUrl(IIWA14_URL)
+    except RuntimeError as e:
+        # The first load downloads the models; this explains the one common
+        # way that fails (a space or such in the venv's path) before re-raising.
+        explain_model_download_error(e)
+        raise
+    plant.WeldFrames(plant.world_frame(), plant.GetFrameByName("iiwa_link_0"))
+    plant.Finalize()
+
+    
+    observer = builder.AddSystem(Observer(14, range(7)))
+    p_controller = builder.AddSystem(PDController2(7, controller_gain, d_gain=damping_gain))
+    simple_traj_follower = builder.AddSystem(SimpleTrajectoryFollower(waypoints, epsilon))
+
+    builder.Connect(plant.get_state_output_port(), observer.get_input_port())
+    builder.Connect(observer.get_output_port(), p_controller.get_input_port(1))
+    builder.Connect(observer.get_output_port(), simple_traj_follower.get_input_port())
+    builder.Connect(simple_traj_follower.get_output_port(), p_controller.get_input_port(0))
+    builder.Connect(p_controller.get_output_port(), plant.get_actuation_input_port())
+
+    if meshcat is not None:
+        MeshcatVisualizer.AddToBuilder(builder, scene_graph, meshcat)
+
+    logger = LogVectorOutput(plant.get_state_output_port(), builder)
+    logger.set_name("log_plant")
+
+    diagram = builder.Build()
+    diagram.set_name("plant and scene_graph")
+    return diagram, plant
+
+def test_pd_controller_with_waypoints(
+    q_initial: np.ndarray, 
+    waypoints: list[np.ndarray],
+    controller_gain: float = 10000,
+    damping_gain: float = 3000,
+    epsilon: float = 0.01) -> None:
+    """
+    Simulate the arm from q_initial under a constant joint-torque vector.
+    """
+    meshcat = get_meshcat()
+    diagram, plant = create_IIWA14_diagram_with_waypoints(waypoints, controller_gain, damping_gain, epsilon, meshcat=meshcat)
+    if not HEADLESS:
+        plt.figure(figsize=(12, 6))
+        plot_system_graphviz(diagram)
+        plt.show()
+    simulator = simulate(diagram, iiwa_s0(q_initial), 5.0)
+    plot_log(diagram, simulator, "log_plant")
+    q_final = get_positions(plant, simulator)
+    print(f"   Initial joint positions: {q_initial}")
+    print(f"   Final joint positions:   {q_final}")
+    show_meshcat()
 
 
 if __name__ == "__main__":
-    test_const_torque(Q_START, np.zeros(7))     # zero torque
+    # test_const_torque(Q_START, np.full(7, 20))     # zero torque
+    # test_p_controller(Q_START, 100, Q_START)
+    # test_pd_controller(Q_START, 100, 30, Q_START+Q_STEP)
+    test_pd_controller_with_waypoints(Q_START, SQUARE_IIWA)
